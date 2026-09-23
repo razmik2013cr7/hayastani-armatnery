@@ -272,7 +272,7 @@ function TourList({ heading, sub, tours, picked, onPick, t, actions, discounts }
   )
 }
 
-export default function AdminPanel({ t, initialMode, onClose, onSaved }) {
+export default function AdminPanel({ t, initialMode, onClose, onSaved, stacked }) {
   const { supabase } = useAuth()
   const [mode, setMode] = useState('pin') // 'pin' | 'add' | 'edit' | 'delete' | 'bus' | 'addCard' | 'delCard' | 'discount'
   const [unlocked, setUnlocked] = useState(false)
@@ -301,16 +301,18 @@ export default function AdminPanel({ t, initialMode, onClose, onSaved }) {
       price: r.price,
       hidden: false,
     }))
-    for (const b of TOURS) {
-      list.push({
-        id: b.id,
-        builtin: true,
-        title: t.tours[b.id]?.title || b.id,
-        region: b.home ? 'home' : 'abroad',
-        days: b.days,
-        price: b.price,
-        hidden: hiddenSet.has(b.id),
-      })
+    if (!isCard) {
+      for (const b of TOURS) {
+        list.push({
+          id: b.id,
+          builtin: true,
+          title: t.tours[b.id]?.title || b.id,
+          region: b.home ? 'home' : 'abroad',
+          days: b.days,
+          price: b.price,
+          hidden: hiddenSet.has(b.id),
+        })
+      }
     }
     return list
   }
@@ -396,6 +398,40 @@ export default function AdminPanel({ t, initialMode, onClose, onSaved }) {
           title_ru: form.titleRu.trim() || null,
         }
       : rowFromForm(form)
+
+    // Built-in tours (⭐) have no DB row — their id isn't a uuid, so a
+    // direct update can never work. Instead the edited version is saved as
+    // a real DB tour and the built-in is hidden, so the site shows the
+    // edited copy in the built-in's place.
+    if (editing) {
+      const item = (tours || []).find((r) => r.id === picked)
+      if (item?.builtin) {
+        let res = await supabase.from(activeTable).insert(values)
+        if (res.error && /(title_en|title_ru|description_en|description_ru|departure_address)/i.test(res.error.message || '')) {
+          const { title_en, title_ru, description_en, description_ru, departure_address, ...rest } = values
+          res = await supabase.from(activeTable).insert(rest)
+        }
+        if (res.error) {
+          setBusy(false)
+          notify('err', res.error.message || t.admin.failed)
+          return
+        }
+        const hid = await supabase
+          .from('hidden_tours')
+          .insert({ kind: isCard ? 'card' : 'tour', tour_id: picked })
+        if (hid.error && hid.error.code !== '23505') {
+          setBusy(false)
+          notify('err', hid.error.message || t.admin.failed)
+          return
+        }
+        setBusy(false)
+        notify('ok', `✅ ${t.admin.updated}`)
+        wantMode()
+        if (onSaved) onSaved()
+        return
+      }
+    }
+
     let res = editing
       ? await supabase.from(activeTable).update(values).eq('id', picked)
       : await supabase.from(activeTable).insert(values)
@@ -515,7 +551,7 @@ export default function AdminPanel({ t, initialMode, onClose, onSaved }) {
   const editReady = mode === 'edit' && picked && formOpen
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className={stacked ? 'modal-overlay stacked' : 'modal-overlay'} onClick={onClose}>
       <div className="modal admin-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <button type="button" className="modal-close" aria-label={t.modal.close} onClick={onClose}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">

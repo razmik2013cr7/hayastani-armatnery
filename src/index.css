@@ -2531,3 +2531,8 @@ body {
 .discount-editor { padding: 4px 0 0; }
 .discount-editor .checkout-actions { margin-top: 8px; }
 
+
+/* Admin panel opened from the loyalty card sits above the card's modal. */
+.modal-overlay.stacked {
+  z-index: 130;
+}

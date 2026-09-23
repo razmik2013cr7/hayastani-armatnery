@@ -197,3 +197,51 @@ create policy "anyone can manage hidden tours"
 -- Guests keep the same data in their device's localStorage.
 alter table public.profiles add column if not exists loyalty_stars int not null default 0;
 alter table public.profiles add column if not exists loyalty_activated boolean not null default false;
+
+-- ============================================================
+-- Owner-set discounts: percent off, REGULAR tours only (kind='tour').
+-- The app never writes kind='card' rows.
+-- ============================================================
+create table if not exists public.tour_discounts (
+  kind text not null default 'tour' check (kind in ('tour')),
+  tour_id text not null,
+  discount int not null check (discount between 1 and 99),
+  created_at timestamptz not null default now(),
+  primary key (kind, tour_id)
+);
+
+alter table public.tour_discounts enable row level security;
+
+drop policy if exists "anyone can manage tour discounts" on public.tour_discounts;
+create policy "anyone can manage tour discounts"
+  on public.tour_discounts for all
+  using (true)
+  with check (true);
+
+-- 👤 User counter: total accounts in the project (auth.users).
+create or replace function public.count_all_accounts()
+returns int
+language sql
+security definer
+set search_path = public
+as $$
+  select count(*)::int from auth.users;
+$$;
+
+grant execute on function public.count_all_accounts() to anon, authenticated;
+
+-- ============================================================
+-- ✏️ UPDATE policies — without these, RLS silently blocks every
+-- edit (the PATCH succeeds but changes 0 rows).
+-- ============================================================
+drop policy if exists "anyone can edit tours" on public.tours;
+create policy "anyone can edit tours"
+  on public.tours for update
+  using (true)
+  with check (true);
+
+drop policy if exists "anyone can edit card tours" on public.card_tours;
+create policy "anyone can edit card tours"
+  on public.card_tours for update
+  using (true)
+  with check (true);

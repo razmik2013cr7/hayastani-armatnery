@@ -4,6 +4,11 @@
 --   • pin_sessions    — live PIN-device registry (7-device cap, heartbeat)
 --   • hidden_tours    — built-in tours hidden through the admin panel
 --   • tour_discounts  — owner-set percent discounts (regular tours only)
+--   • card_tours EN/RU name columns for the ➕ card-tour form
+
+-- Card tours: localized names (the ➕ card-tour form has AM/EN/RU fields).
+alter table public.card_tours add column if not exists title_en text;
+alter table public.card_tours add column if not exists title_ru text;
 create table if not exists public.pin_sessions (
   device text primary key,
   last_seen timestamptz not null default now()
@@ -66,3 +71,29 @@ as $$
 $$;
 
 grant execute on function public.count_all_accounts() to anon, authenticated;
+
+-- 👤 User counter: total accounts in the project (auth.users).
+create or replace function public.count_all_accounts()
+returns int
+language sql
+security definer
+set search_path = public
+as $$
+  select count(*)::int from auth.users;
+$$;
+
+grant execute on function public.count_all_accounts() to anon, authenticated;
+
+-- ✏️ FIX: editing tours never worked because neither table had an UPDATE
+-- policy — RLS silently turned every PATCH into a no-op (204, 0 rows).
+drop policy if exists "anyone can edit tours" on public.tours;
+create policy "anyone can edit tours"
+  on public.tours for update
+  using (true)
+  with check (true);
+
+drop policy if exists "anyone can edit card tours" on public.card_tours;
+create policy "anyone can edit card tours"
+  on public.card_tours for update
+  using (true)
+  with check (true);

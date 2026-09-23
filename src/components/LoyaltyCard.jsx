@@ -252,6 +252,7 @@ export default function LoyaltyCard({ t, onClose }) {
             <AdminPanel
               t={t}
               initialMode={adminMode}
+              stacked
               onClose={() => setAdminMode(null)}
               onSaved={loadCardTours}
             />
