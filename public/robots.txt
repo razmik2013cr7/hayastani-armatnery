@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://hayastani-armatnery.vercel.app/sitemap.xml

@@ -7,6 +7,9 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
+  // Set when the visitor arrives from a password-reset email link — the app
+  // then asks for a new password instead of the normal sign-in screen.
+  const [recovery, setRecovery] = useState(false)
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -14,8 +17,9 @@ export function AuthProvider({ children }) {
       setLoading(false)
     })
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null)
+      if (event === 'PASSWORD_RECOVERY') setRecovery(true)
     })
 
     return () => sub.subscription.unsubscribe()
@@ -35,7 +39,9 @@ export function AuthProvider({ children }) {
   }, [user])
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, supabase }}>
+    <AuthContext.Provider
+      value={{ user, profile, loading, recovery, clearRecovery: () => setRecovery(false), supabase }}
+    >
       {children}
     </AuthContext.Provider>
   )

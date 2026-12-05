@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import Header from './components/Header.jsx'
 import NavTabs from './components/NavTabs.jsx'
@@ -47,6 +47,68 @@ function GateScreen({ t }) {
   )
 }
 
+// Phone side of QR sign-in: the already signed-in phone approves the request
+// and broadcasts its session to the device showing the QR (AuthModal's QR
+// mode listens on the same one-time channel).
+function QrLoginApprove({ token, t, onCancel }) {
+  const { supabase, user } = useAuth()
+  const [status, setStatus] = useState('idle') // idle | sending | done
+  const [error, setError] = useState('')
+  const sent = useRef(false)
+
+  const approve = async () => {
+    setError('')
+    const { data } = await supabase.auth.getSession()
+    const session = data.session
+    if (!session) {
+      setError(t.auth.qrNeedAccount)
+      return
+    }
+    setStatus('sending')
+    const channel = supabase.channel(`qr-login:${token}`)
+    channel.subscribe(async (state) => {
+      if (state !== 'SUBSCRIBED' || sent.current) return
+      sent.current = true
+      const { error: sendError } = await channel.send({
+        type: 'broadcast',
+        event: 'session',
+        payload: {
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+        },
+      })
+      if (sendError) {
+        setStatus('idle')
+        setError(sendError.message)
+      } else {
+        setStatus('done')
+      }
+      setTimeout(() => supabase.removeChannel(channel), 3000)
+    })
+  }
+
+  return (
+    <div className="gate-screen">
+      <div className="gate-brand">
+        <img className="logo-img" src={mainLogo} alt="" />
+        <h1>{t.auth.qrApproveTitle}</h1>
+        <p className="t-sub">{status === 'done' ? t.auth.qrApproveDone : t.auth.qrApproveText}</p>
+      </div>
+      {status !== 'done' && (
+        <div className="gate-actions">
+          <button type="button" className="btn btn-primary" onClick={approve} disabled={!user || status === 'sending'}>
+            {t.auth.qrApproveBtn}
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+            {t.auth.backToLogin}
+          </button>
+        </div>
+      )}
+      {error && <p className="auth-error">{error}</p>}
+    </div>
+  )
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -56,7 +118,7 @@ export default function App() {
 }
 
 function Site() {
-  const { user, loading } = useAuth()
+  const { user, loading, recovery, clearRecovery } = useAuth()
   const pinUnlocked = usePinUnlocked(SHOP_SCOPE)
   const gated = !loading && !user && !pinUnlocked
   const [lang, setLang] = useState('hy')
@@ -86,6 +148,13 @@ function Site() {
 
   const t = translations[lang]
 
+  // QR sign-in landing: a phone that scanned the login QR opens
+  // <site>/#/qr-login?t=<token> and approves the sign-in from there.
+  const qrToken = useMemo(() => {
+    const m = route.match(/^#\/qr-login(?:\?(.*))?$/)
+    return m ? new URLSearchParams(m[1] || '').get('t') : null
+  }, [route])
+
   useEffect(() => {
     document.documentElement.lang = lang
   }, [lang])
@@ -107,6 +176,24 @@ function Site() {
     }
     return copy[lang]
   }, [lang])
+
+  if (qrToken) {
+    return (
+      <QrLoginApprove
+        token={qrToken}
+        t={t}
+        onCancel={() => {
+          window.location.hash = ''
+          setRoute('')
+        }}
+      />
+    )
+  }
+
+  // Arrived from a password-reset email — ask for the new password first.
+  if (recovery) {
+    return <AuthModal t={t} initialMode="reset" onClose={clearRecovery} onResetDone={clearRecovery} />
+  }
 
   if (gated) {
     return <GateScreen t={t} />

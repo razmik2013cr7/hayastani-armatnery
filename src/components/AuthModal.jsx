@@ -1,15 +1,67 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import QRCode from 'qrcode'
 import { useAuth } from '../AuthContext.jsx'
-import { STAFF_PIN } from '../data.js'
+import { SITE_URL, STAFF_PIN } from '../data.js'
 import { unlockPin } from '../pinAccess.js'
 import { canUsePin, endPinSession, prunePinSessions, startPinSession } from '../pinSession.js'
 
 // The auth modal's PIN mode unlocks the shop scope (tickets + store).
 const PIN_SCOPE = 'shop'
 
-export default function AuthModal({ onClose, t }) {
+// QR sign-in, device A (logged out): shows a code containing a one-time
+// token. A phone that is already signed in opens that link and broadcasts
+// its session on channel qr-login:<token>; whoever holds the token (only
+// the screen showing the QR) can receive it.
+function QrLoginPanel({ t, onSuccess, onError }) {
   const { supabase } = useAuth()
-  const [mode, setMode] = useState('login') // 'login' | 'signup' | 'pin'
+  const [token] = useState(() =>
+    (crypto.randomUUID && crypto.randomUUID()) || Math.random().toString(36).slice(2) + Date.now().toString(36),
+  )
+  const [dataUrl, setDataUrl] = useState(null)
+  const handlers = useRef({ onSuccess, onError })
+  handlers.current = { onSuccess, onError }
+
+  useEffect(() => {
+    QRCode.toDataURL(`${SITE_URL}/#/qr-login?t=${encodeURIComponent(token)}`, {
+      width: 240,
+      margin: 1,
+      color: { dark: '#23201c', light: '#faf6ef' },
+    })
+      .then(setDataUrl)
+      .catch(() => setDataUrl(null))
+  }, [token])
+
+  useEffect(() => {
+    const channel = supabase
+      .channel(`qr-login:${token}`)
+      .on('broadcast', { event: 'session' }, async ({ payload }) => {
+        if (!payload?.access_token || !payload?.refresh_token) return
+        const { error } = await supabase.auth.setSession({
+          access_token: payload.access_token,
+          refresh_token: payload.refresh_token,
+        })
+        if (error) handlers.current.onError(error.message)
+        else handlers.current.onSuccess()
+      })
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [supabase, token])
+
+  return (
+    <div className="auth-qr">
+      {dataUrl && <img src={dataUrl} alt={t.auth.qrTitle} width={208} height={208} />}
+      <p className="auth-qr-hint">{t.auth.qrHint}</p>
+      <p className="auth-qr-hint">{t.auth.qrWaiting}</p>
+    </div>
+  )
+}
+
+export default function AuthModal({ onClose, t, initialMode = 'login', onResetDone }) {
+  const { supabase } = useAuth()
+  const [mode, setMode] = useState(initialMode) // 'login' | 'signup' | 'pin' | 'forgot' | 'reset' | 'qr'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
@@ -27,6 +79,13 @@ export default function AuthModal({ onClose, t }) {
       document.body.style.overflow = ''
     }
   }, [onClose])
+
+  const go = (next) => {
+    setMode(next)
+    setError('')
+    setNotice('')
+    setPassword('')
+  }
 
   const submit = async (e) => {
     e.preventDefault()
@@ -76,6 +135,22 @@ export default function AuthModal({ onClose, t }) {
           setNotice(t.auth.checkEmail)
         }
       }
+    } else if (mode === 'forgot') {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/`,
+      })
+      if (error) setError(error.message)
+      else {
+        setNotice(t.auth.resetSent)
+        setMode('login')
+      }
+    } else if (mode === 'reset') {
+      const { error } = await supabase.auth.updateUser({ password })
+      if (error) setError(error.message)
+      else {
+        onResetDone?.()
+        onClose()
+      }
     } else {
       const { error } = await supabase.auth.signInWithPassword({ email, password })
       if (error) setError(error.message)
@@ -83,6 +158,23 @@ export default function AuthModal({ onClose, t }) {
     }
 
     setBusy(false)
+  }
+
+  const titles = {
+    login: t.auth.signIn,
+    signup: t.auth.signUp,
+    pin: t.auth.pinTitle,
+    forgot: t.auth.forgotTitle,
+    reset: t.auth.forgotTitle,
+    qr: t.auth.qrTitle,
+  }
+
+  const submitLabels = {
+    login: t.auth.loginBtn,
+    signup: t.auth.createAccount,
+    pin: t.checkout.pinSubmit,
+    forgot: t.auth.sendReset,
+    reset: t.auth.updatePassword,
   }
 
   return (
@@ -94,61 +186,91 @@ export default function AuthModal({ onClose, t }) {
           </svg>
         </button>
         <div className="modal-body">
-          <h2>{mode === 'login' ? t.auth.signIn : mode === 'pin' ? t.auth.pinTitle : t.auth.signUp}</h2>
+          <h2>{titles[mode]}</h2>
 
           {notice && <p className="auth-notice">{notice}</p>}
           {error && <p className="auth-error">{error}</p>}
 
-          <form onSubmit={submit} className="pay-grid">
-            {mode === 'pin' ? (
-              <div className="field">
-                <label htmlFor="auth-pin">{t.auth.pinLabel}</label>
-                <input
-                  id="auth-pin"
-                  className="pin-input"
-                  autoComplete="off"
-                  maxLength={12}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, ''))}
-                  required
-                />
-                <div className="t-sub">{t.auth.pinHint}</div>
-              </div>
-            ) : (
-              <>
-                {mode === 'signup' && (
-                  <div className="field">
-                    <label htmlFor="auth-name">{t.auth.fullName}</label>
-                    <input id="auth-name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
-                  </div>
-                )}
+          {mode === 'qr' ? (
+            <QrLoginPanel t={t} onSuccess={onClose} onError={setError} />
+          ) : (
+            <form onSubmit={submit} className="pay-grid">
+              {mode === 'pin' ? (
                 <div className="field">
-                  <label htmlFor="auth-email">{t.auth.email}</label>
-                  <input id="auth-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                  <label htmlFor="auth-pin">{t.auth.pinLabel}</label>
+                  <input
+                    id="auth-pin"
+                    className="pin-input"
+                    autoComplete="off"
+                    maxLength={12}
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, ''))}
+                    required
+                  />
+                  <div className="t-sub">{t.auth.pinHint}</div>
                 </div>
-                <div className="field">
-                  <label htmlFor="auth-pass">{t.auth.password}</label>
-                  <input id="auth-pass" type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} required />
-                </div>
-              </>
-            )}
+              ) : (
+                <>
+                  {mode === 'signup' && (
+                    <div className="field">
+                      <label htmlFor="auth-name">{t.auth.fullName}</label>
+                      <input id="auth-name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+                    </div>
+                  )}
+                  {mode !== 'reset' && (
+                    <div className="field">
+                      <label htmlFor="auth-email">{t.auth.email}</label>
+                      <input id="auth-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                    </div>
+                  )}
+                  {mode !== 'forgot' && (
+                    <div className="field">
+                      <label htmlFor="auth-pass">{mode === 'reset' ? t.auth.newPassword : t.auth.password}</label>
+                      <input
+                        id="auth-pass"
+                        type="password"
+                        autoComplete={mode === 'signup' || mode === 'reset' ? 'new-password' : 'current-password'}
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                      />
+                      {mode === 'login' && (
+                        <button type="button" className="auth-link" onClick={() => go('forgot')}>
+                          {t.auth.forgot}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
 
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              {mode === 'login' ? t.auth.loginBtn : mode === 'pin' ? t.checkout.pinSubmit : t.auth.createAccount}
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {submitLabels[mode]}
+              </button>
+            </form>
+          )}
+
+          {mode === 'login' || mode === 'pin' ? (
+            <>
+              {mode === 'login' && (
+                <button type="button" className="auth-switch" onClick={() => go('qr')}>
+                  {t.auth.qrLogin}
+                </button>
+              )}
+              <button
+                type="button"
+                className="auth-switch"
+                onClick={() => go(mode === 'login' ? 'pin' : 'login')}
+              >
+                {mode === 'login' ? t.auth.usePinInstead : t.auth.haveAccount}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="auth-switch" onClick={() => go('login')}>
+              {t.auth.backToLogin}
             </button>
-          </form>
-
-          <button
-            type="button"
-            className="auth-switch"
-            onClick={() => {
-              setMode(mode === 'login' ? 'pin' : 'login')
-              setError('')
-              setNotice('')
-            }}
-          >
-            {mode === 'login' ? t.auth.usePinInstead : t.auth.haveAccount}
-          </button>
+          )}
         </div>
       </div>
     </div>
